@@ -1,0 +1,80 @@
+# Builds PrusaSlicer for Windows on this fork. The upstream workflow calls a private repository.
+name: Hive Windows build
+
+on:
+  push:
+    branches:
+      - hive-windows
+
+permissions:
+  contents: read
+
+env:
+  GENERATOR: Visual Studio 17 2022
+
+jobs:
+  deps:
+    runs-on: windows-2022
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v7
+      - id: cache
+        uses: actions/cache@v5
+        with:
+          path: deps/build/destdir
+          key: ps3-deps-${{ hashFiles('deps/**') }}
+      - name: Build the dependencies
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          cmake -S deps -B deps/build -G "$env:GENERATOR" -A x64 -DCMAKE_BUILD_TYPE=Release
+          if ($LASTEXITCODE) { exit 1 }
+          cmake --build deps/build --config Release
+      - name: Show the logs of a failed dependency
+        if: failure()
+        run: |
+          Get-PSDrive C, D
+          Get-ChildItem deps/build -Recurse -Filter "*-err.log" | Where-Object Length -gt 0 | ForEach-Object { $_.FullName; Get-Content $_ -Tail 40 }
+
+  app:
+    needs: deps
+    runs-on: windows-2022
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache/restore@v5
+        with:
+          path: deps/build/destdir
+          key: ps3-deps-${{ hashFiles('deps/**') }}
+          fail-on-cache-miss: true
+      - name: Configure
+        run: cmake -S . -B build -G "$env:GENERATOR" -A x64 -DCMAKE_PREFIX_PATH="$PWD/deps/build/destdir/usr/local" -DSLIC3R_RELEASE_DEBUG_SYMBOLS=OFF
+      - name: Build
+        run: cmake --build build --config Release --parallel --target slic3r-app-launcher
+      - name: Package
+        run: |
+          $out = "PrusaSlicer-3.0.0-beta1-hive"
+          New-Item -ItemType Directory $out | Out-Null
+          Copy-Item build/src/slic3r-app-launcher/Release/* $out -Include *.exe, *.dll
+          Copy-Item resources $out/resources -Recurse
+          Set-Content $out/BUILD.txt "PrusaSlicer 3.0.0-beta1, $env:GITHUB_REPOSITORY@$env:GITHUB_SHA"
+          Get-ChildItem $out
+          Compress-Archive $out "$out.zip"
+          (Get-FileHash "$out.zip" -Algorithm SHA256).Hash.ToLower() + "  $out.zip" | Tee-Object "$out.zip.sha256"
+      - name: Slice a cube with the packaged slicer
+        run: |
+          $exe = (Get-ChildItem PrusaSlicer-3.0.0-beta1-hive/*launcher*.exe).FullName
+          @("solid cube",
+            "facet normal 0 0 0","outer loop","vertex 0 0 0","vertex 0 10 0","vertex 10 0 0","endloop","endfacet",
+            "facet normal 0 0 0","outer loop","vertex 0 0 0","vertex 10 0 0","vertex 0 0 10","endloop","endfacet",
+            "facet normal 0 0 0","outer loop","vertex 0 0 0","vertex 0 0 10","vertex 0 10 0","endloop","endfacet",
+            "facet normal 0 0 0","outer loop","vertex 10 0 0","vertex 0 10 0","vertex 0 0 10","endloop","endfacet",
+            "endsolid cube") | Set-Content part.stl
+          $p = Start-Process $exe -ArgumentList "--datadir", "$PWD\smoke", "--export-gcode", "--output", "$PWD\part.gcode", "part.stl" -Wait -PassThru -NoNewWindow
+          "exit code $($p.ExitCode)"
+          if (-not (Test-Path part.gcode)) { exit 1 }
+          Get-Item part.gcode
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: PrusaSlicer-3.0.0-beta1-hive
+          path: PrusaSlicer-3.0.0-beta1-hive.zip*
