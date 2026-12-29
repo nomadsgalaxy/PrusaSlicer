@@ -46,6 +46,8 @@ jobs:
           path: deps/build/destdir
           key: ps3-deps-${{ hashFiles('deps/**') }}
           fail-on-cache-miss: true
+      - name: Name the build
+        run: (Get-Content version.inc -Raw).Replace("+UNKNOWN", "+hive") | Set-Content version.inc -NoNewline
       - name: Configure
         run: cmake -S . -B build -G "$env:GENERATOR" -A x64 -DCMAKE_PREFIX_PATH="$PWD/deps/build/destdir/usr/local" -DSLIC3R_RELEASE_DEBUG_SYMBOLS=OFF
       - name: Build
@@ -55,6 +57,7 @@ jobs:
           $out = "PrusaSlicer-3.0.0-beta1-hive"
           New-Item -ItemType Directory $out | Out-Null
           Copy-Item build/src/slic3r-app-launcher/Release/* $out -Include *.exe, *.dll
+          Rename-Item $out/slic3r-app-launcher.exe PrusaSlicer.exe # the name HiveOpen looks for
           Copy-Item resources $out/resources -Recurse
           Set-Content $out/BUILD.txt "PrusaSlicer 3.0.0-beta1, $env:GITHUB_REPOSITORY@$env:GITHUB_SHA"
           Get-ChildItem $out
@@ -62,7 +65,7 @@ jobs:
           (Get-FileHash "$out.zip" -Algorithm SHA256).Hash.ToLower() + "  $out.zip" | Tee-Object "$out.zip.sha256"
       - name: Slice a cube with the packaged slicer
         run: |
-          $exe = (Get-ChildItem PrusaSlicer-3.0.0-beta1-hive/*launcher*.exe).FullName
+          $exe = "$PWD\PrusaSlicer-3.0.0-beta1-hive\PrusaSlicer.exe"
           @("solid cube",
             "facet normal 0 0 0","outer loop","vertex 0 0 0","vertex 0 10 0","vertex 10 0 0","endloop","endfacet",
             "facet normal 0 0 0","outer loop","vertex 0 0 0","vertex 10 0 0","vertex 0 0 10","endloop","endfacet",
@@ -73,6 +76,19 @@ jobs:
           "exit code $($p.ExitCode)"
           if (-not (Test-Path part.gcode)) { exit 1 }
           Get-Item part.gcode
+      - name: Open the window the way HiveOpen does
+        continue-on-error: true # the runner has no graphics card
+        run: |
+          $exe = "$PWD\PrusaSlicer-3.0.0-beta1-hive\PrusaSlicer.exe"
+          Start-Process $exe -ArgumentList "--single-instance", "--datadir", "$PWD\smoke-gui"
+          for ($i = 0; $i -lt 60; $i++) {
+            Start-Sleep 2
+            $p = Get-Process PrusaSlicer -ErrorAction SilentlyContinue | Where-Object MainWindowTitle
+            if ($p.MainWindowTitle -like "PrusaSlicer-3*" -and $p.Responding) { "opened: $($p.MainWindowTitle)"; exit 0 }
+          }
+          "no window; processes and titles:"
+          Get-Process | Where-Object { $_.Name -eq "PrusaSlicer" -or $_.MainWindowTitle } | Format-Table Name, MainWindowTitle
+          exit 1
       - uses: actions/upload-artifact@v7
         if: always()
         with:
