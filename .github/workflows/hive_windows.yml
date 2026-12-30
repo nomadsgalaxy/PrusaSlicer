@@ -57,13 +57,14 @@ jobs:
           $out = "PrusaSlicer-3.0.0-beta1-hive"
           New-Item -ItemType Directory $out | Out-Null
           Copy-Item build/src/slic3r-app-launcher/Release/* $out -Include *.exe, *.dll
+          Copy-Item build/src/Release/OCCTWrapper.dll $out # opens STEP files
           Rename-Item $out/slic3r-app-launcher.exe PrusaSlicer.exe # the name HiveOpen looks for
           Copy-Item resources $out/resources -Recurse
           Set-Content $out/BUILD.txt "PrusaSlicer 3.0.0-beta1, $env:GITHUB_REPOSITORY@$env:GITHUB_SHA"
           Get-ChildItem $out
           Compress-Archive $out "$out.zip"
           (Get-FileHash "$out.zip" -Algorithm SHA256).Hash.ToLower() + "  $out.zip" | Tee-Object "$out.zip.sha256"
-      - name: Slice a cube with the packaged slicer
+      - name: Slice an STL and a STEP file with the packaged slicer
         run: |
           $exe = "$PWD\PrusaSlicer-3.0.0-beta1-hive\PrusaSlicer.exe"
           @("solid cube",
@@ -72,10 +73,14 @@ jobs:
             "facet normal 0 0 0","outer loop","vertex 0 0 0","vertex 0 0 10","vertex 0 10 0","endloop","endfacet",
             "facet normal 0 0 0","outer loop","vertex 10 0 0","vertex 0 10 0","vertex 0 0 10","endloop","endfacet",
             "endsolid cube") | Set-Content part.stl
-          $p = Start-Process $exe -ArgumentList "--datadir", "$PWD\smoke", "--export-gcode", "--output", "$PWD\part.gcode", "part.stl" -Wait -PassThru -NoNewWindow
-          "exit code $($p.ExitCode)"
-          if (-not (Test-Path part.gcode)) { exit 1 }
-          Get-Item part.gcode
+          Copy-Item src/slic3r-shared/test/data/test_step/test.step part.step
+          foreach ($part in "part.stl", "part.step") {
+            $gcode = "$PWD\$part.gcode"
+            $p = Start-Process $exe -ArgumentList "--datadir", "$PWD\smoke", "--export-gcode", "--output", $gcode, $part -Wait -PassThru -NoNewWindow
+            "$part exit code $($p.ExitCode)"
+            if (-not (Test-Path $gcode)) { exit 1 }
+            Get-Item $gcode
+          }
       - name: Open the window the way HiveOpen does
         continue-on-error: true # the runner has no graphics card
         run: |
