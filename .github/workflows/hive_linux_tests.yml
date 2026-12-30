@@ -1,0 +1,93 @@
+# Temporary: runs the test suites on Linux.
+name: Hive Linux tests
+on:
+  push:
+    branches: [hive-lf-test]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    container:
+      image: debian:trixie
+      volumes: ["/usr/local/lib/android:/spare1", "/usr/share/dotnet:/spare2", "/opt/hostedtoolcache:/spare3"]
+    defaults:
+      run:
+        shell: bash
+    env:
+      LC_ALL: C.UTF-8
+      SCCACHE_DIR: ${{ github.workspace }}/.sccache
+      SCCACHE_CACHE_SIZE: 2G
+      SCCACHE_IDLE_TIMEOUT: 0
+    steps:
+      - run: |
+          rm -rf /spare1/* /spare2/* /spare3/*; df -h /__w
+          apt-get update -q
+          apt-get install -yq --no-install-recommends git ca-certificates build-essential ninja-build autoconf automake cmake libtool libglu1-mesa-dev libgtk-3-dev libdbus-1-dev libwebkit2gtk-4.1-dev libhidapi-dev texinfo libegl-dev libwayland-dev pkg-config m4 perl python3 curl file gettext xvfb wayland-protocols libsecret-1-dev zstd unzip xz-utils bzip2 sccache
+          git config --global --add safe.directory '*'
+      - uses: actions/checkout@v7
+      - id: key
+        run: echo "key=ps3-linux-deps-$(git rev-parse HEAD:deps)" >> "$GITHUB_OUTPUT"
+      - id: deps
+        uses: actions/cache/restore@v5
+        with:
+          path: deps/build/destdir
+          key: ${{ steps.key.outputs.key }}
+      - name: Build the dependencies
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: |
+          cmake -S deps -B deps/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build deps/build -j4
+      - name: Save the dependencies
+        if: steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: deps/build/destdir
+          key: ${{ steps.key.outputs.key }}
+      - name: Restore the compiler cache
+        id: sccache
+        uses: actions/cache/restore@v5
+        with:
+          path: .sccache
+          key: ps3-linux-sccache-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ps3-linux-sccache-
+      - name: Build
+        run: |
+          TF=src/slic3r-shared/test/Slic3r/Biz/ProjectInteractorTests.cpp
+          sed -i '1i #include <cstdlib>\n#include <fstream>\n#include <ranges>\n#include <catch2/generators/catch_generators.hpp>\n#include "Slic3r/Biz/Preset/IO/BundlePaths.hpp"' $TF
+          cat .github/u1.inc >> $TF
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache -DCMAKE_PREFIX_PATH=$PWD/deps/build/destdir/usr/local
+          ninja -C build -j4 slic3r-shared-tests slic3r-domain-tests slic3r-app-cli-tests slic3r-app-desktop-tests slic3r-app-launcher
+      - name: Close the compiler cache
+        if: always() && steps.sccache.outcome == 'success'
+        run: sccache --show-stats; sccache --stop-server || true
+      - name: Save the compiler cache
+        if: always() && steps.sccache.outcome == 'success'
+        uses: actions/cache/save@v5
+        with:
+          path: .sccache
+          key: ps3-linux-sccache-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Pack the programs
+        run: |
+          mkdir pack
+          cp $(find build/src -type f \( -name slic3r-shared-tests -o -name slic3r-app-launcher -o -name OCCTWrapper.so \)) pack/
+          strip pack/*; ls -l pack
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-programs
+          path: pack
+          retention-days: 1
+      - name: Test # as a normal user, because root can write everywhere
+        run: |
+          useradd -m tester; chown -R tester .
+          su tester -c 'export LC_ALL=C.UTF-8; ctest --test-dir build -R "slic3r-(shared|domain|app-cli|app-desktop)-tests" -j4 --output-on-failure' > test.log 2>&1 && ok=0 || ok=$?
+          grep -a "Test *#\|test cases:\|assertions:\|FAILED:" test.log || true
+          [ $ok = 0 ] || tail -300 test.log
+          exit $ok
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: test-log
+          path: test.log
+          retention-days: 1
