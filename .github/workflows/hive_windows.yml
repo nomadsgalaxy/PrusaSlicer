@@ -16,19 +16,31 @@ jobs:
   deps:
     runs-on: windows-2022
     timeout-minutes: 355
+    outputs:
+      key: ${{ steps.key.outputs.key }}
     steps:
       - uses: actions/checkout@v7
+      - id: key # from git, because hashFiles() times out on the finished build
+        run: '"key=ps3-deps-$(git rev-parse HEAD:deps)" >> $env:GITHUB_OUTPUT'
       - id: cache
-        uses: actions/cache@v5
+        uses: actions/cache/restore@v5
         with:
           path: deps/build/destdir
-          key: ps3-deps-${{ hashFiles('deps/**') }}
+          key: ${{ steps.key.outputs.key }}
       - name: Build the dependencies
         if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          CL: /MP4 /FS # the compiler reads this: four files at a time
         run: |
           cmake -S deps -B deps/build -G "$env:GENERATOR" -A x64 -DCMAKE_BUILD_TYPE=Release
           if ($LASTEXITCODE) { exit 1 }
           cmake --build deps/build --config Release
+      - name: Save the dependencies
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: deps/build/destdir
+          key: ${{ steps.key.outputs.key }}
       - name: Show the logs of a failed dependency
         if: failure()
         run: |
@@ -44,7 +56,7 @@ jobs:
       - uses: actions/cache/restore@v5
         with:
           path: deps/build/destdir
-          key: ps3-deps-${{ hashFiles('deps/**') }}
+          key: ${{ needs.deps.outputs.key }}
           fail-on-cache-miss: true
       - name: Name the build
         run: (Get-Content version.inc -Raw).Replace("+UNKNOWN", "+hive") | Set-Content version.inc -NoNewline
