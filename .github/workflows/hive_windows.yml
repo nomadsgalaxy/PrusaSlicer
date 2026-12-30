@@ -124,19 +124,7 @@ jobs:
             if (-not (Test-Path $gcode)) { exit 1 }
             Get-Item $gcode
           }
-      - name: Open the window the way HiveOpen does
-        continue-on-error: true # the runner has no graphics card
-        run: |
-          $exe = "$PWD\PrusaSlicer-3.0.0-beta1-hive\PrusaSlicer.exe"
-          Start-Process $exe -ArgumentList "--single-instance", "--datadir", "$PWD\smoke-gui"
-          for ($i = 0; $i -lt 60; $i++) {
-            Start-Sleep 2
-            $p = Get-Process PrusaSlicer -ErrorAction SilentlyContinue | Where-Object MainWindowTitle
-            if ($p.MainWindowTitle -like "PrusaSlicer-3*" -and $p.Responding) { "opened: $($p.MainWindowTitle)"; exit 0 }
-          }
-          "no window; processes and titles:"
-          Get-Process | Where-Object { $_.Name -eq "PrusaSlicer" -or $_.MainWindowTitle } | Format-Table Name, MainWindowTitle
-          exit 1
+      # No window check: the runner has no OpenGL, and the official 3.0.0-beta1 closes here too.
       - uses: actions/upload-artifact@v7
         if: always()
         with:
