@@ -51,6 +51,10 @@ jobs:
     needs: deps
     runs-on: windows-2022
     timeout-minutes: 355
+    env:
+      SCCACHE_DIR: ${{ github.workspace }}\.sccache
+      SCCACHE_CACHE_SIZE: 2G
+      SCCACHE_IDLE_TIMEOUT: 0 # a long link step must not stop the server
     steps:
       - uses: actions/checkout@v7
       - uses: actions/cache/restore@v5
@@ -60,10 +64,37 @@ jobs:
           fail-on-cache-miss: true
       - name: Name the build
         run: (Get-Content version.inc -Raw).Replace("+UNKNOWN", "+hive") | Set-Content version.inc -NoNewline
-      - name: Configure
-        run: cmake -S . -B build -G "$env:GENERATOR" -A x64 -DCMAKE_PREFIX_PATH="$PWD/deps/build/destdir/usr/local" -DSLIC3R_RELEASE_DEBUG_SYMBOLS=OFF
-      - name: Build
-        run: cmake --build build --config Release --parallel --target slic3r-app-launcher
+      - name: Restore the compiler cache
+        id: sccache
+        uses: actions/cache/restore@v5
+        with:
+          path: .sccache
+          key: ps3-sccache-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ps3-sccache-
+      - name: Get sccache
+        run: |
+          curl.exe -fsSL --retry 5 -o "$env:RUNNER_TEMP/sccache.zip" https://github.com/mozilla/sccache/releases/download/v0.23.0/sccache-v0.23.0-x86_64-pc-windows-msvc.zip
+          if ((Get-FileHash "$env:RUNNER_TEMP/sccache.zip").Hash -ne "7c206a459043cedd80071427ab405001db4dc839fef9eb39989f24246d3d201e") { throw "sccache does not match its checksum" }
+          Expand-Archive "$env:RUNNER_TEMP/sccache.zip" $env:RUNNER_TEMP
+          "$env:RUNNER_TEMP/sccache-v0.23.0-x86_64-pc-windows-msvc" >> $env:GITHUB_PATH
+      - name: Build # with Ninja, because the Visual Studio generator ignores compiler launchers
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          cmake -S . -B build -G "Ninja Multi-Config" -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache -DCMAKE_PREFIX_PATH="%CD:\=/%/deps/build/destdir/usr/local" -DSLIC3R_RELEASE_DEBUG_SYMBOLS=OFF || exit /b 1
+          cmake --build build --config Release --target slic3r-app-launcher || exit /b 1
+      - name: Close the compiler cache
+        if: always() && steps.sccache.outcome == 'success'
+        run: |
+          sccache --show-stats
+          sccache --stop-server
+          exit 0
+      - name: Save the compiler cache # a failed build saves it too
+        if: always() && steps.sccache.outcome == 'success'
+        uses: actions/cache/save@v5
+        with:
+          path: .sccache
+          key: ps3-sccache-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Package
         run: |
           $out = "PrusaSlicer-3.0.0-beta1-hive"
