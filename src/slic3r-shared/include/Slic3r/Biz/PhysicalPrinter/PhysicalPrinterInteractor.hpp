@@ -14,6 +14,10 @@
 #include "Slic3r/Biz/ISelectedConfigContainerChangedListener.hpp"
 #include "Slic3r/Biz/Preset/IPresetChangedListener.hpp"
 #include "Slic3r/Biz/Preset/PresetInteractor.hpp"
+#include "Slic3r/Biz/Preset/PresetSelectionConfig.hpp"
+#include "Slic3r/Domain/Color.hpp"
+#include "Slic3r/Domain/ConfigPack.hpp"
+#include "Slic3r/Domain/Preset/SelectedPreset.hpp"
 #include "Slic3r/Domain/SelectionId.hpp"
 
 #include <string>
@@ -33,6 +37,7 @@ struct HwPrinterConfig;
 } // namespace Slic3r::Domain::Preset
 
 namespace Slic3r::Biz {
+class BackupStore;
 class ProjectInteractor;
 class ProjectSettingsInteractor;
 template <typename T>
@@ -96,6 +101,14 @@ public:
      * compatible one, otherwise none.
      */
     void select_default();
+
+    /**
+     * @brief Call for a new project, once its presets are selected.
+     *
+     * The materials loaded in its automatically selected Connect printer go into the project,
+     * now or when the printer list arrives, unless the user changes something before that.
+     */
+    void on_new_project_created();
 
     /// Persists the printer restored on the next start.
     void remember_used_printer(const std::string& uuid);
@@ -191,6 +204,12 @@ private:
         const PhysicalPrinterConfig& printer,
         const Preset::PreferredMaterialTypes& material_types
     );
+    /// Applies the printer config, the materials and the colors of @p printer.
+    bool load_printer(
+        const PhysicalPrinterConfig& printer,
+        const Preset::PreferredMaterialTypes& material_types
+    );
+    void load_materials_into_untouched_project();
     /**
      * @brief Checks unsaved changes before the hw config of @p printer is applied.
      * @return False if the user canceled the switch.
@@ -237,9 +256,24 @@ private:
     ) const;
 
 private:
+    /// What the user may choose in a new project before its materials are loaded.
+    struct ProjectChoices
+    {
+        Preset::SelectedPresetIds preset_ids;
+        Domain::ConfigPack config;
+        Domain::Preset::MatDbUuids material_matdb_uuids;
+        std::vector<bool> enabled_extruders;
+        std::vector<Domain::ColorRGB> colors;
+
+        bool operator==(const ProjectChoices&) const = default;
+    };
+    ProjectChoices current_choices() const;
+
     struct ProjectContext
     {
         std::vector<PhysicalPrinterConfig> runtime_printers;
+        /// Set in a new project until the materials of its printer are loaded.
+        std::optional<ProjectChoices> initial_choices;
     };
     using ProjectContexts = Biz::ProjectScoped<ProjectContext>;
 
@@ -247,6 +281,7 @@ private:
     std::unique_ptr<ProjectContexts> m_project_contexts;
     Platform::IMainThreadDispatcher& m_dispatcher;
     Preset::PresetInteractor& m_preset_interactor;
+    BackupStore& m_backup_store;
     ProjectSettingsInteractor& m_project_settings_interactor;
     UserAccount::UserAccountInteractor& m_user_account_interactor;
     PhysicalPrinterStorage m_storage;

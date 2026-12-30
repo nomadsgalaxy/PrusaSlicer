@@ -13,6 +13,7 @@
 #include "Slic3r/App/PrinterAdvancedSettingsDialog.hpp"
 
 #include "Slic3r/Biz/ProjectInteractor.hpp"
+#include "Slic3r/Biz/Connect/ConnectMessageHandler.hpp"
 #include "Slic3r/Biz/I18N.hpp"
 #include "Slic3r/Biz/Preset/PresetSelectionCheck.hpp"
 
@@ -59,6 +60,20 @@ SidebarBed::SidebarBed(Biz::ProjectInteractor& project_interactor, Navigator& na
     m_logical_printer_button = emplace_back<PrinterSettingsButton>();
     m_logical_printer_button->set_flex_grow(1.f);
     m_logical_printer_button->set_visible_cog(true);
+
+    m_load_filaments_button = emplace_back<LayoutButton>(
+        Biz::_u8L("Load filaments"),
+        Render::Icon::Reload,
+        Biz::_u8L("Load the materials and colors which are in the printer now")
+    );
+    m_load_filaments_button->set_object_name("LoadFilamentsButton");
+    m_load_filaments_button->set_margin(Margins(0.f, -10.f, 0.f, 0.f));
+    m_load_filaments_button->callbacks().action = [this]
+    {
+        m_project_interactor.connect_message_handler().select_printer(
+            m_project_interactor.physical_printer_interactor().selected_uuid()
+        );
+    };
 
     Item* preset_row = emplace_back<Item>();
     preset_row->set_gap(5_fpx);
@@ -338,6 +353,10 @@ void SidebarBed::update_printer_button()
         : nullptr;
     m_logical_printer_button->set_connect_indicator(
         connect_upload ? std::optional{connect_upload->state} : std::nullopt
+    );
+    m_load_filaments_button->set_visible(
+        connect_upload != nullptr
+        && preset_interactor.selected_printer_preset().technology() == Domain::PrinterTechnology::FFF
     );
     m_logical_printer_button->set_preset_name(preset_item.ui_hw_config_name());
     m_logical_printer_button->set_tooltip(

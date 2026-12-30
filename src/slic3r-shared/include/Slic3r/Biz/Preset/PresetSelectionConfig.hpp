@@ -26,6 +26,8 @@ struct SelectedPresetIds
     std::string print_id;
     std::vector<std::string> tool_ids;
     std::vector<std::string> material_ids;
+
+    bool operator==(const SelectedPresetIds&) const = default;
 };
 
 /** @brief Presets (without modifications) of a preset selection. Non-owning. */

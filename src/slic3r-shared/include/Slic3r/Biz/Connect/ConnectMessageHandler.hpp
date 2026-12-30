@@ -52,6 +52,9 @@ public:
 
     void handle_select_printer_message(const std::string& message_json);
 
+    /// Reads the printers from Connect, then picks the printer with its loaded materials.
+    void select_printer(const std::string& uuid);
+
     /**
      * @brief Downloads the file of a REQUEST_FILE_DOWNLOAD message with the token of the account.
      * Only a file of server_url is downloaded. Returns the name of the download job in the job

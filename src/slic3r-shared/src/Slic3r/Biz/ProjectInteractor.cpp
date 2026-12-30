@@ -165,6 +165,7 @@ Domain::SelectionId ProjectInteractor::new_project_with_modification(
         modifier(added_project);
         m_scene_interactor.prepare_added_project(project_id);
     }
+    m_physical_printer_interactor.on_new_project_created();
     invoke_listeners<IProjectsChangedListener>([project_id](auto* l) {
         l->on_project_loaded(project_id);
     });

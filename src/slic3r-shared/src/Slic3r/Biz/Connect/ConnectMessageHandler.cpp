@@ -65,7 +65,11 @@ void ConnectMessageHandler::handle_select_printer_message(
         dispatch_error("Failed to select printer from Connect: Missing UUID.");
         return;
     }
+    select_printer(uuid);
+}
 
+void ConnectMessageHandler::select_printer(const std::string& uuid)
+{
     auto succ_fn = [this, uuid](const std::string&)
     {
         m_dispatcher.dispatch_on_main_thread([this, uuid]() {

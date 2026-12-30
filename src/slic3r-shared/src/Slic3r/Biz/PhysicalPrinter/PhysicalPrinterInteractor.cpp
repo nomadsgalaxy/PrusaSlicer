@@ -2,6 +2,7 @@
 
 #include "Slic3r/Biz/Preset/PresetInteractor.hpp"
 #include "Slic3r/Biz/Preset/PresetSelectionCheck.hpp"
+#include "Slic3r/Biz/ProjectInteractor.hpp"
 #include "Slic3r/Biz/ProjectScoped.hpp"
 #include "Slic3r/Biz/ProjectSettingsInteractor.hpp"
 #include "Slic3r/Biz/UserAccount/UserAccountInteractor.hpp"
@@ -70,6 +71,7 @@ PhysicalPrinterInteractor::PhysicalPrinterInteractor(
     m_project_contexts(std::make_unique<ProjectContexts>(project_interactor)),
     m_dispatcher(dispatcher),
     m_preset_interactor(preset_interactor),
+    m_backup_store(project_interactor.backup_store()),
     m_project_settings_interactor(project_settings_interactor),
     m_user_account_interactor(user_account_interactor),
     m_connect_printer_service(dispatcher, user_account_interactor),
@@ -267,10 +269,28 @@ bool PhysicalPrinterInteractor::pick_printer(
     const Preset::PreferredMaterialTypes& material_types
 )
 {
-    if (!apply_selection(printer, true, material_types)) {
+    if (!load_printer(printer, material_types)) {
         return false;
     }
     m_explicit_selection = true;
+    if (current_config_container() != nullptr) {
+        m_project_contexts->project(m_current_project_id).initial_choices.reset();
+    }
+
+    this->invoke_listeners<IPhysicalPrinterChangedListener>(
+        [](auto* listener) { listener->on_physical_printer_picked(); }
+    );
+    return true;
+}
+
+bool PhysicalPrinterInteractor::load_printer(
+    const PhysicalPrinterConfig& printer,
+    const Preset::PreferredMaterialTypes& material_types
+)
+{
+    if (!apply_selection(printer, true, material_types)) {
+        return false;
+    }
 
     std::vector<std::string> colors(material_types.size());
     for (size_t slot = 0; slot < colors.size(); ++slot) {
@@ -278,11 +298,54 @@ bool PhysicalPrinterInteractor::pick_printer(
     }
     m_project_settings_interactor
         .set_colors_from_connect(m_current_project_id, m_current_container_id, std::move(colors));
-
-    this->invoke_listeners<IPhysicalPrinterChangedListener>(
-        [](auto* listener) { listener->on_physical_printer_picked(); }
-    );
     return true;
+}
+
+PhysicalPrinterInteractor::ProjectChoices PhysicalPrinterInteractor::current_choices() const
+{
+    const Domain::Preset::SelectedPreset& preset = m_preset_interactor.selected_printer_preset();
+    return {
+        m_preset_interactor.selected_preset_ids(),
+        preset.config(),
+        preset.material_matdb_uuids,
+        preset.enabled_extruders,
+        m_project_settings_interactor.get_colors(m_current_project_id, m_current_container_id)
+    };
+}
+
+void PhysicalPrinterInteractor::on_new_project_created()
+{
+    m_project_contexts->project(m_current_project_id).initial_choices = current_choices();
+    load_materials_into_untouched_project();
+}
+
+void PhysicalPrinterInteractor::load_materials_into_untouched_project()
+{
+    const Domain::Project* project = m_workbench.find_project_by_id(m_current_project_id);
+    if (project == nullptr || !is_connect_printer_selected()) {
+        return;
+    }
+    std::optional<ProjectChoices>& initial_choices =
+        m_project_contexts->project(m_current_project_id).initial_choices;
+    if (!initial_choices.has_value()
+        || !project->model().objects.empty()
+        || project->config_containers().size() != 1
+        || *initial_choices != current_choices())
+    {
+        return;
+    }
+    const PhysicalPrinterConfig printer = printer_config_at(index_of(m_selected_uuid));
+    if (!printer.hw_config.has_value()) {
+        return;
+    }
+    initial_choices.reset();
+
+    // Closing a project which the user never touched must not ask to save it.
+    const bool was_unsaved = m_backup_store.is_project_unsaved(m_current_project_id);
+    load_printer(printer, connect_material_types(printer));
+    if (!was_unsaved) {
+        m_backup_store.remove_backup(m_current_project_id);
+    }
 }
 
 void PhysicalPrinterInteractor::select_default()
@@ -625,6 +688,9 @@ PhysicalPrinterInteractor::on_inserted(const ConnectPrinter::ConnectPrinter& pri
     {
         apply_selection(cfg, false);
     }
+
+    // Later, because the rest of the list may still change the selected printer.
+    m_dispatcher.dispatch_on_main_thread([this] { load_materials_into_untouched_project(); });
 }
 
 void PhysicalPrinterInteractor::on_removed(const IndexRange& index_range)
@@ -723,6 +789,9 @@ void PhysicalPrinterInteractor::on_selected_config_container_changed(
         sync_runtime_printers(project_id);
     }
     select_default();
+
+    // Later, because the other listeners do not know the new container yet.
+    m_dispatcher.dispatch_on_main_thread([this] { load_materials_into_untouched_project(); });
 }
 
 void PhysicalPrinterInteractor::on_preset_bundles_initialized()

@@ -106,6 +106,7 @@ private:
 
     Yoga::Text* m_bed_name{nullptr};
     PrinterSettingsButton* m_logical_printer_button{nullptr};
+    Yoga::LayoutButton* m_load_filaments_button{nullptr};
     PresetComboBox* m_preset_combo_box{nullptr};
 
     ExtruderListForm* m_extruder_list_form{nullptr};

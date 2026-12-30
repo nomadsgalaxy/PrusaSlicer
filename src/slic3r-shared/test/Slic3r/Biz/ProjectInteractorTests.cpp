@@ -16,6 +16,9 @@
 #include "Slic3r/Biz/JsonValueJson.hpp"
 #include "Slic3r/Biz/Network/MockHttp.hpp"
 #include "Slic3r/Biz/Network/MockHttpFactory.hpp"
+#include "Slic3r/Biz/Network/ServiceConfig.hpp"
+#include "Slic3r/Biz/UserAccount/UserAccountTokenStore.hpp"
+#include "Slic3r/TestUtils/MemorySecretStore.hpp"
 
 #include "Slic3r/App/Plater/ThumbnailImageGenerator.hpp"
 #include "Slic3r/App/Platform/StdMainThreadDispatcher.hpp"
@@ -1094,6 +1097,235 @@ TEST_CASE_METHOD(
         pick();
         CHECK(color() == "#123456");
     }
+}
+
+namespace {
+
+struct AllowingMockHttp : public Slic3r::Biz::Network::MockHttp
+{
+    using MockHttp::MockHttp;
+    std::vector<std::unique_ptr<trompeloeil::expectation>> allowances;
+};
+
+/// Signed in to an on-premise server, which selects one of its printers by itself.
+struct SignedInFixture : public ConnectSelectPrinterFixture
+{
+    SignedInFixture()
+    {
+        using namespace Slic3r::Biz::Network;
+        ServiceConfig::instance().set_mode(ServiceMode::ConnectLocal, SERVER);
+        PlatformServices::instance().set_secret_store(
+            std::make_unique<::Tests::MemorySecretStore>()
+        );
+        MockHttpProvider::get().set_create_fn(
+            [this](IHttp::RequestMethod, const std::string& url, IHttp::RetryFn retry_fn)
+            {
+                auto http = std::make_unique<AllowingMockHttp>(url, std::move(retry_fn));
+                http->allowances.push_back(
+                    NAMED_ALLOW_CALL(*http, header_mock(trompeloeil::_, trompeloeil::_))
+                );
+                http->allowances.push_back(
+                    NAMED_ALLOW_CALL(*http, set_post_body_str_mock(trompeloeil::_))
+                );
+                http->allowances.push_back(
+                    NAMED_ALLOW_CALL(*http, timeout_connection_mock(trompeloeil::_))
+                );
+                http->allowances.push_back(
+                    NAMED_ALLOW_CALL(*http, timeout_total_mock(trompeloeil::_))
+                );
+                const std::string body = url.ends_with("/slicer/v2/printers") ?
+                    printer_list.dump() :
+                    R"({"public_username": "member", "id": "1"})";
+                http->set_perform_override_fn(
+                    [body](MockHttp* performed, const HttpRetryOpt&)
+                    { performed->invoke_complete(body, 200); }
+                );
+                return http;
+            }
+        );
+
+        filament_type = selected_filament_type(0);
+        const auto& items =
+            project_interactor->preset_interactor().material_presets().at(0).items();
+        for (size_t i = 0; i < items.size() && other_filament_type.empty(); ++i) {
+            const std::string type = std::string{
+                project_interactor->preset_interactor()
+                    .get_material_preset(
+                        current_hw_config().id,
+                        project_interactor->preset_interactor().selected_printer_preset().printer.id,
+                        project_interactor->preset_interactor().selected_printer_preset().print.id,
+                        0,
+                        items.at(i).id
+                    )
+                    .first.get()
+                    .config_box()
+                    .items.opt("filament_type")
+                    .get<std::string>()
+            };
+            if (type != filament_type) {
+                other_filament_type = type;
+            }
+        }
+        REQUIRE_FALSE(other_filament_type.empty());
+
+        add_connect_printer(UUID, current_hw_config());
+        load_spool(other_filament_type, "#F55A7CFF");
+    }
+
+    ~SignedInFixture()
+    {
+        project_interactor->user_account_interactor().init(false);
+        dispatcher.dispatch_enqueued();
+        Slic3r::Biz::Network::ServiceConfig::instance().set_mode(
+            Slic3r::Biz::Network::ServiceMode::Cloud
+        );
+    }
+
+    void load_spool(const std::string& type, const std::string& color)
+    {
+        connect_tool(0)["material_package_instance"]["package"]["material"] = {
+            {"type", type},
+            {"primary_color", {{"color_rgba", color}}}
+        };
+    }
+
+    void sign_in()
+    {
+        using namespace Slic3r::Biz::UserAccount;
+        REQUIRE(TokenStore::save_connect_local_credential(
+            {"token", "cred-1", std::time(nullptr) + 3600, SERVER}
+        ));
+        project_interactor->user_account_interactor().init(true);
+        dispatch_until([&] { return physical_printers().selected_uuid() == UUID; });
+        REQUIRE(physical_printers().selected_uuid() == UUID);
+        for (int i = 0; i < 5; ++i) {
+            dispatcher.dispatch_enqueued();
+        }
+    }
+
+    std::string color()
+    {
+        return selected_config_container()
+            .project_settings()
+            .items.opt("extruder_colour")
+            .get<std::vector<std::string>>()
+            .front();
+    }
+
+    void set_color(const std::string& color)
+    {
+        project_interactor->project_settings_interactor().set_color_from_user(
+            project_interactor->selected_project_id(),
+            project_interactor->selected_config_container_id(),
+            0,
+            color
+        );
+    }
+
+    static constexpr const char* SERVER = "http://192.168.1.10:8080";
+    static constexpr const char* UUID   = "c0ffee00-0000-0000-0000-000000000001";
+    std::string filament_type;
+    std::string other_filament_type;
+};
+
+} // namespace
+
+TEST_CASE_METHOD(
+    SignedInFixture,
+    "Untouched new project gets the materials of its automatically selected printer",
+    "[ProjectInteractor][PhysicalPrinter][LoadMaterials]"
+)
+{
+    SECTION("when the printer list arrives")
+    {
+        sign_in();
+        CHECK(selected_filament_type(0) == other_filament_type);
+        CHECK(color() == "#F55A7C");
+        CHECK_FALSE(project_interactor->backup_store().is_any_project_unsaved());
+        CHECK(errors.empty());
+        CHECK(warnings.empty());
+    }
+
+    SECTION("in the next new project")
+    {
+        sign_in();
+        set_color("#123456");
+        project_interactor->new_project();
+        REQUIRE(physical_printers().selected_uuid() == UUID);
+        CHECK(selected_filament_type(0) == other_filament_type);
+        CHECK(color() == "#F55A7C");
+    }
+
+    SECTION("only once")
+    {
+        sign_in();
+        const SelectionId first = project_interactor->selected_project_id();
+        set_color("#123456");
+        project_interactor->new_project();
+        project_interactor->select_project(first);
+        dispatcher.dispatch_enqueued();
+        CHECK(color() == "#123456");
+    }
+
+    SECTION("not after the user chose a color")
+    {
+        set_color("#123456");
+        sign_in();
+        CHECK(selected_filament_type(0) == filament_type);
+        CHECK(color() == "#123456");
+    }
+
+    SECTION("not after the user changed a setting")
+    {
+        auto& preset = selected_config_container().mutable_selected_preset();
+        auto& height = preset.print.config_box().items.opt("layer_height");
+        height.set(height.get<double>() + 0.01);
+        const std::string before = color();
+        sign_in();
+        CHECK(selected_filament_type(0) == filament_type);
+        CHECK(color() == before);
+    }
+
+    SECTION("not with an object")
+    {
+        workbench.project(project_interactor->selected_project_id()).model().add_object();
+        const std::string before = color();
+        sign_in();
+        CHECK(selected_filament_type(0) == filament_type);
+        CHECK(color() == before);
+    }
+
+    SECTION("not in a loaded project")
+    {
+        sign_in();
+        set_color("#123456");
+        const fs::path path = store_selected_project();
+        load(path);
+        dispatcher.dispatch_enqueued();
+        REQUIRE(physical_printers().selected_uuid() == UUID);
+        CHECK(color() == "#123456");
+    }
+}
+
+TEST_CASE_METHOD(
+    SignedInFixture,
+    "Loading the filaments again reads a changed spool from the printer",
+    "[ProjectInteractor][PhysicalPrinter][LoadMaterials]"
+)
+{
+    sign_in();
+    REQUIRE(selected_filament_type(0) == other_filament_type);
+    REQUIRE(color() == "#F55A7C");
+
+    load_spool(filament_type, "#00FF00FF");
+    connect_message_handler().select_printer(physical_printers().selected_uuid());
+    dispatch_until([&] { return color() == "#00FF00"; });
+
+    CHECK(color() == "#00FF00");
+    CHECK(selected_filament_type(0) == filament_type);
+    CHECK(physical_printers().selected_uuid() == UUID);
+    CHECK(errors.empty());
+    CHECK(warnings.empty());
 }
 
 TEST_CASE_METHOD(
